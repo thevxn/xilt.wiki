@@ -1,0 +1,775 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>xilt: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">go.vxn.dev/xilt/cmd/xilt/main.go (2.3%)</option>
+				
+				<option value="file1">go.vxn.dev/xilt/internal/config/config.go (100.0%)</option>
+				
+				<option value="file2">go.vxn.dev/xilt/internal/database/database.go (71.2%)</option>
+				
+				<option value="file3">go.vxn.dev/xilt/internal/parser/parser.go (100.0%)</option>
+				
+				<option value="file4">go.vxn.dev/xilt/internal/reader/reader.go (92.3%)</option>
+				
+				<option value="file5">go.vxn.dev/xilt/pkg/logger/logger.go (100.0%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package main
+
+import (
+        "flag"
+
+        "log"
+        "math"
+        "os"
+        "sync"
+        "time"
+
+        "go.vxn.dev/xilt/internal/config"
+        "go.vxn.dev/xilt/internal/database"
+        "go.vxn.dev/xilt/internal/parser"
+        "go.vxn.dev/xilt/internal/reader"
+        "go.vxn.dev/xilt/pkg/logger"
+)
+
+const (
+        reservedRoutines = 2
+)
+
+func getRoutineCount(cfg *config.Config) int <span class="cov8" title="1">{
+        // Max number of routines is equal to the maximum memory usage limit / the average size of a batch, taking into account the configured average log size and  batch size
+        // reservedRoutines are subtracted because one write routine is running concurrently and at the same time another batch is being put together by reading from the log file, which also has to be taken into account
+        return int(math.Max(1, math.Floor(float64(cfg.MaxMemoryUsageMB)/(cfg.AverageLogSizeMB*float64(cfg.BatchSize)))-reservedRoutines))
+}</span>
+
+func main() <span class="cov0" title="0">{
+        // Start timer
+        start := time.Now()
+
+        // Load config
+        cfg, err := config.Load(flag.CommandLine, os.Args[1:])
+        if err != nil </span><span class="cov0" title="0">{
+                log.Fatalln("error loading config:", err)
+        }</span>
+
+        <span class="cov0" title="0">l := logger.NewLogger(cfg.Verbose)
+
+        l.Debug("config loaded...")
+
+        db := database.NewDB(l, cfg)
+        if err := db.Init(); err != nil </span><span class="cov0" title="0">{
+                log.Fatalln("error initializing database: ", err)
+        }</span>
+
+        <span class="cov0" title="0">defer func() </span><span class="cov0" title="0">{
+                if err := db.Close(); err != nil </span><span class="cov0" title="0">{
+                        l.Println("error closing database:", err)
+                }</span>
+                <span class="cov0" title="0">l.Debug("database closed...")</span>
+        }()
+
+        // Logs are distributed to parsing routines in batches via this channel
+        <span class="cov0" title="0">batchChannel := make(chan []string)
+        // Parsing routines distribute batches of parsed logs to the single writing routine via this channel
+        parsedLogChannel := make(chan []parser.Log)
+
+        var batchWg sync.WaitGroup
+        var insertWg sync.WaitGroup
+
+        parser, err := parser.NewParser(l, nil)
+        if err != nil </span><span class="cov0" title="0">{
+                l.Println("error creating parser: ", err)
+                return
+        }</span>
+
+        // Spin up routines to parse logs
+        <span class="cov0" title="0">routineCount := getRoutineCount(cfg)
+
+        l.Debugf("spinning up %d log parsing routines...", routineCount)
+
+        for i := range routineCount </span><span class="cov0" title="0">{
+                batchWg.Add(1)
+                go parser.ParseBatch(i, batchChannel, parsedLogChannel, &amp;batchWg)
+        }</span>
+
+        <span class="cov0" title="0">l.Debug("log parsing routines spawned...")
+
+        // There is only one DB write routine due to SQLite's single-writer model
+        insertWg.Add(1)
+        go db.InsertBatch(parsedLogChannel, &amp;insertWg)
+
+        l.Debug("batch insert routine spawned...")
+
+        // Instantiate a reader which will read from the configured input file and push raw logs into the batchChannel for parsing
+        reader := reader.NewReader(l, cfg)
+
+        if err := reader.ReadAndBatch(batchChannel); err != nil </span><span class="cov0" title="0">{
+                l.Printf("error while reading from log file and batching: %v", err)
+                return
+        }</span>
+
+        <span class="cov0" title="0">close(batchChannel)
+        batchWg.Wait()
+
+        close(parsedLogChannel)
+        insertWg.Wait()
+
+        if err := db.CreateIndexes(); err != nil </span><span class="cov0" title="0">{
+                l.Println("error creating table indexes: ", err)
+        }</span>
+
+        // Stop timer &amp; print duration
+        <span class="cov0" title="0">end := time.Now()
+
+        l.Println("log parsing finished")
+        l.Printf("elapsed time: %s", end.Sub(start))</span>
+}
+</pre>
+		
+		<pre class="file" id="file1" style="display: none">// Package config provides access to configurable parameters affecting the workings of the app (e.g. the path to the log file to parse, the path to the DB file to store the parsed logs in, the batch size or the memory usage limit).
+package config
+
+import (
+        "flag"
+        "fmt"
+        "path/filepath"
+)
+
+type Config struct {
+        BatchSize        int
+        InputFilePath    string
+        DBFilePath       string
+        MaxMemoryUsageMB int
+        AverageLogSizeMB float64
+        Verbose          bool
+        CreateIndexes    bool
+}
+
+const (
+        defaultInputFilePath    = "access.log"
+        defaultDbFilePath       = "logs.db"
+        defaultBatchSize        = 5000
+        defaultMaxMemUsageMB    = 100
+        defaultAverageLogSizeMB = 0.001 // 1 KB
+        defaultVerbose          = false
+        defaultCreateIndexes    = false
+)
+
+func defineFlags(fs *flag.FlagSet, cfg *Config) <span class="cov8" title="1">{
+        fs.IntVar(&amp;cfg.BatchSize, "batchSize", defaultBatchSize, "Defines the batch size. Used for calculating the number of goroutines to spin up.")
+        fs.IntVar(&amp;cfg.MaxMemoryUsageMB, "maxMemUsage", defaultMaxMemUsageMB, "Defines the maximum allowed memory usage in Megabytes. Used for calculating the number of goroutines to spin up.")
+        fs.Float64Var(&amp;cfg.AverageLogSizeMB, "avgLogSize", defaultAverageLogSizeMB, "Defines the average size of one log in MB. Used for calculating the number of goroutines to spin up.")
+        fs.BoolVar(&amp;cfg.Verbose, "v", defaultVerbose, "Defines whether verbose mode should be used.")
+        fs.BoolVar(&amp;cfg.CreateIndexes, "i", defaultCreateIndexes, "Defines whether indexes should be created in the parsed logs' table.")
+}</span>
+
+// Load attempts to parse flags and args and update the config with the parsed values. A default value is returned for each field if no value is specified in a flag/arg. If successful, it returns the updated config. Otherwise, an error is returned.
+func Load(fs *flag.FlagSet, args []string) (*Config, error) <span class="cov8" title="1">{
+        cfg := &amp;Config{
+                BatchSize:        defaultBatchSize,
+                InputFilePath:    defaultInputFilePath,
+                DBFilePath:       defaultDbFilePath,
+                MaxMemoryUsageMB: defaultMaxMemUsageMB,
+                AverageLogSizeMB: defaultAverageLogSizeMB,
+                Verbose:          defaultVerbose,
+                CreateIndexes:    defaultCreateIndexes,
+        }
+
+        defineFlags(fs, cfg)
+
+        // Parse flags
+        if err := fs.Parse(args); err != nil </span><span class="cov8" title="1">{
+                return nil, fmt.Errorf("error parsing flags: %v", err)
+        }</span>
+
+        // Parse args
+        <span class="cov8" title="1">parsedArgs := fs.Args()
+        if len(parsedArgs) &gt;= 1 </span><span class="cov8" title="1">{
+                cleanPath := filepath.Clean(parsedArgs[0])
+                if cleanPath != "." </span><span class="cov8" title="1">{
+                        cfg.InputFilePath = cleanPath
+                }</span> else<span class="cov8" title="1"> {
+                        return nil, fmt.Errorf("the provided log file path is invalid")
+                }</span>
+        }
+        <span class="cov8" title="1">if len(parsedArgs) &gt;= 2 </span><span class="cov8" title="1">{
+                cleanPath := filepath.Clean(parsedArgs[1])
+                if cleanPath != "." </span><span class="cov8" title="1">{
+                        cfg.DBFilePath = cleanPath
+                }</span> else<span class="cov8" title="1"> {
+                        return nil, fmt.Errorf("the provided DB file path is invalid")
+                }</span>
+        }
+
+        <span class="cov8" title="1">if err := cfg.validate(); err != nil </span><span class="cov8" title="1">{
+                return nil, err
+        }</span>
+
+        <span class="cov8" title="1">return cfg, nil</span>
+}
+
+// validate checks that the currently configured values make sense for continuing with log processing.
+// TODO: validate file paths?
+func (cfg *Config) validate() error <span class="cov8" title="1">{
+        if cfg.MaxMemoryUsageMB &lt;= 0 </span><span class="cov8" title="1">{
+                return fmt.Errorf("MaxMemoryUsageMB must be greater than 0. Got %d", cfg.MaxMemoryUsageMB)
+        }</span>
+        <span class="cov8" title="1">if cfg.AverageLogSizeMB &lt;= 0 </span><span class="cov8" title="1">{
+                return fmt.Errorf("AverageLogSizeMB must be greater than 0. Got %f", cfg.AverageLogSizeMB)
+        }</span>
+        <span class="cov8" title="1">if cfg.BatchSize &lt;= 0 </span><span class="cov8" title="1">{
+                return fmt.Errorf("BatchSize must be greater than 0. Got %d", cfg.BatchSize)
+        }</span>
+
+        <span class="cov8" title="1">return nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file2" style="display: none">// Package database provides methods for interacting with the database to store parsed logs.
+package database
+
+import (
+        "database/sql"
+        "fmt"
+        "sync"
+
+        _ "github.com/ncruces/go-sqlite3/driver"
+        _ "github.com/ncruces/go-sqlite3/embed"
+        "go.vxn.dev/xilt/internal/config"
+        "go.vxn.dev/xilt/internal/parser"
+        "go.vxn.dev/xilt/pkg/logger"
+)
+
+const (
+        createLogTableScript = `CREATE TABLE "logs" ("ID" INTEGER NOT NULL, "IP"        TEXT, "Identity" TEXT,"UserID"        TEXT, "Time"        TEXT, "TimestampUTC" TEXT , "Method"        TEXT, "Route"        TEXT, "Params"        TEXT,  "ResponseCode"        INTEGER, "BytesSent"        INTEGER, "Referer" TEXT, "Agent" TEXT, PRIMARY KEY("id" AUTOINCREMENT));`
+        insertLogStatement   = "INSERT INTO logs (IP, Identity, UserID, Time, TimestampUTC, Method, Route, Params, ResponseCode, BytesSent, Referer, Agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        createIndexesScript  = `
+        CREATE INDEX idx_logs_ip ON logs(IP);
+        CREATE INDEX idx_logs_ts ON logs(TimestampUTC);
+        CREATE INDEX idx_logs_method ON logs(Method);
+        CREATE INDEX idx_logs_route ON logs(Route);
+        CREATE INDEX idx_logs_referer ON logs(Referer);
+        CREATE INDEX idx_logs_ts_ip ON logs(TimestampUTC, IP);
+        `
+)
+
+type db struct {
+        conn   *sql.DB
+        logger logger.Logger
+        config *config.Config
+}
+
+type Database interface {
+        Init(cfg *config.Config) error
+        Close() error
+        InsertBatch(id int, parsedLogChan &lt;-chan []parser.Log, wg *sync.WaitGroup)
+}
+
+// NewDB returns a new instance of a DB struct initialized with the provided logger and config.
+func NewDB(l logger.Logger, c *config.Config) *db <span class="cov8" title="1">{
+        return &amp;db{
+                logger: l,
+                config: c,
+        }
+}</span>
+
+// Init initializes the DB struct. It attempts to connect to the database, configure it to better optimize write performance and creates a table for storage of parsed logs.
+func (d *db) Init() error <span class="cov8" title="1">{
+        // Connect to DB
+        db, err := sql.Open("sqlite3", "file:"+d.config.DBFilePath)
+        if err != nil </span><span class="cov0" title="0">{
+                return fmt.Errorf("failed to connect to DB: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">d.conn = db
+
+        // A wrapper to close the DB connection after an error and also handle a possible DB closing error
+        // Used for the SQLite queries below
+        handleFailure := func(originalErr error) error </span><span class="cov8" title="1">{
+                if closeErr := d.conn.Close(); closeErr != nil </span><span class="cov0" title="0">{
+                        d.logger.Println("failed to close DB after error: ", closeErr)
+                }</span>
+                <span class="cov8" title="1">return originalErr</span>
+        }
+
+        // Optimize SQLite for writes
+        <span class="cov8" title="1">_, err = d.conn.Exec("PRAGMA synchronous = OFF;")
+        if err != nil </span><span class="cov8" title="1">{
+                return handleFailure(fmt.Errorf("failed to set PRAGMA synchronous: %w", err))
+        }</span>
+
+        // WAL mode has issues with saving big (50k+) batch sizes and creating indexes on tables containing large amounts of logs, therefore the default rollback journal method is used instead.
+        // https://github.com/Tencent/wcdb/issues/243
+        // _, err = d.conn.Exec("PRAGMA journal_mode = WAL;")
+        // if err != nil {
+        //         return handleFailure(fmt.Errorf("failed to set journal_mode: %w", err))
+        // }
+
+        // Create a new table to store parsed logs
+        <span class="cov8" title="1">_, err = d.conn.Exec(createLogTableScript)
+        if err != nil </span><span class="cov8" title="1">{
+                return handleFailure(fmt.Errorf("failed to create log table: %w", err))
+        }</span>
+
+        <span class="cov8" title="1">d.logger.Debug("DB initialized...")
+
+        return nil</span>
+}
+
+// Close closes the connection of the DB struct if it is not nil.
+func (d *db) Close() error <span class="cov8" title="1">{
+        if d.conn == nil </span><span class="cov8" title="1">{
+                return nil
+        }</span>
+        <span class="cov8" title="1">return d.conn.Close()</span>
+}
+
+// InsertBatch inserts a batch of logs from an output channel to the database. It is optimized for concurrent usage in goroutines.
+func (d *db) InsertBatch(parsedLogChan &lt;-chan []parser.Log, wg *sync.WaitGroup) <span class="cov8" title="1">{
+        defer wg.Done()
+
+        for parsedLogBatch := range parsedLogChan </span><span class="cov8" title="1">{
+                d.logger.Debug("write routine beginning insert")
+                tx, err := d.conn.Begin()
+                if err != nil </span><span class="cov0" title="0">{
+                        d.logger.Printf("write routine failed to start transaction: %v", err)
+                        continue</span>
+                }
+
+                <span class="cov8" title="1">stmt, err := tx.Prepare(insertLogStatement)
+                if err != nil </span><span class="cov0" title="0">{
+                        d.logger.Printf("write routine failed to prepare statement: %v", err)
+                        if err = tx.Rollback(); err != nil </span><span class="cov0" title="0">{
+                                d.logger.Printf("write routine failed to roll back transaction: %v", err)
+                        }</span>
+                        <span class="cov0" title="0">continue</span>
+                }
+
+                <span class="cov8" title="1">for _, parsedLog := range parsedLogBatch </span><span class="cov8" title="1">{
+                        _, err := stmt.Exec(parsedLog.IP, parsedLog.Identity, parsedLog.User, parsedLog.Time, parsedLog.TimestampUTC, parsedLog.Method, parsedLog.Route, parsedLog.Params, parsedLog.ResponseCode, parsedLog.BytesSent, parsedLog.Referer, parsedLog.Agent)
+                        if err != nil </span><span class="cov0" title="0">{
+                                d.logger.Printf("write routine failed to insert: %v", err)
+                                if err = tx.Rollback(); err != nil </span><span class="cov0" title="0">{
+                                        d.logger.Printf("write routine failed to roll back transaction: %v", err)
+                                }</span>
+                                <span class="cov0" title="0">break</span>
+                        }
+                }
+
+                <span class="cov8" title="1">if err := stmt.Close(); err != nil </span><span class="cov0" title="0">{
+                        d.logger.Println("write routine failed to close statement: %v", err)
+                }</span>
+
+                <span class="cov8" title="1">if err := tx.Commit(); err != nil </span><span class="cov0" title="0">{
+                        d.logger.Println("write routine failed to commit transaction: %v", err)
+                }</span> else<span class="cov8" title="1"> {
+                        d.logger.Debugf("write routine successfully inserted batch of %d logs", len(parsedLogBatch))
+                }</span>
+        }
+}
+
+// CreateIndexes creates indexes on the log table if enabled in the config provided to the DB struct.
+func (d *db) CreateIndexes() error <span class="cov8" title="1">{
+        if d.config.CreateIndexes </span><span class="cov8" title="1">{
+                d.logger.Println("creating table indexes...")
+                if _, err := d.conn.Exec(createIndexesScript); err != nil </span><span class="cov0" title="0">{
+                        return err
+                }</span>
+                <span class="cov8" title="1">d.logger.Println("table indexes created...")
+                return nil</span>
+        }
+        <span class="cov8" title="1">return nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file3" style="display: none">// Package parser provides functionality enabling parsing of batches of logs in raw string format (Combined and Common Log Formats are currently supported), returning a batch of parsed logs in a structured format for further processing and/or storage. It is designed for efficient batch processing and concurrent handling of log data.
+package parser
+
+import (
+        "errors"
+        "regexp"
+        "strconv"
+        "strings"
+        "sync"
+        "time"
+
+        "go.vxn.dev/xilt/pkg/logger"
+)
+
+type Log struct {
+        IP           string
+        Identity     string
+        User         string
+        Time         string
+        TimestampUTC string
+        Method       string
+        Route        string
+        Params       string
+        ResponseCode uint16
+        BytesSent    uint32
+        Referer      string
+        Agent        string
+}
+
+type Parser interface {
+        parseLog(l string) (*Log, error)
+        ParseBatch(id int, batchChan &lt;-chan []string, parsedLogChan chan&lt;- []Log, wg *sync.WaitGroup)
+}
+
+type parser struct {
+        logger logger.Logger
+        regex  *regexp.Regexp
+}
+
+const (
+        defaultParams        = "-"
+        defaultBytesSent     = 0
+        defaultReferer       = "-"
+        defaultAgent         = "-"
+        defaultLogTimeLayout = "02/Jan/2006:15:04:05 -0700"
+        timestampUTCLayout   = "2006-01-02T15:04:05Z07:00"
+)
+
+var (
+        defaultRegex = `^(?&lt;ip&gt;\S*).* (?&lt;identity&gt;\S*) (?&lt;user&gt;\S*) \[(?&lt;timestamp&gt;.*)\]\s"(?&lt;method&gt;\S*)\s(?&lt;route&gt;\S*)\s(?&lt;protocol&gt;[^"]*)"\s(?&lt;response&gt;\S*)\s(?&lt;bytes&gt;\S*)\s?"?(?&lt;referrer&gt;[^"]*)"?\s?"?(?&lt;agent&gt;[^"]*)"?\s*$`
+)
+
+// NewParser returns a new Parser instance. It takes a logger instance implementing the Logger interface and a regex pattern string. If the regex pattern is not passed (passing a nil pointer instead), the default regex pattern is used to create the Parser instance.
+func NewParser(l logger.Logger, r *string) (*parser, error) <span class="cov8" title="1">{
+        if r == nil </span><span class="cov8" title="1">{
+                r = &amp;defaultRegex
+        }</span>
+
+        <span class="cov8" title="1">regex, err := regexp.Compile(*r)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, err
+        }</span>
+
+        <span class="cov8" title="1">return &amp;parser{
+                logger: l,
+                regex:  regex,
+        }, nil</span>
+}
+
+// parseLog takes a single log in raw form and returns a parsed Log struct for further manipulation.
+func (p *parser) parseLog(l string) (*Log, error) <span class="cov8" title="1">{
+
+        matches := p.regex.FindStringSubmatch(l)
+        if matches == nil </span><span class="cov8" title="1">{
+                return nil, errors.New(("invalid log format: " + l))
+        }</span>
+
+        // Initialize the Log struct with default values where needed. If the log being parsed contains the values (not "-"), the default values will be replaced.
+        <span class="cov8" title="1">parsedLog := Log{
+                Params:  defaultParams,
+                Referer: defaultReferer,
+                Agent:   defaultAgent,
+        }
+
+        // TODO: use net.ParseIP?
+        parsedLog.IP = matches[1]
+        parsedLog.Identity = matches[2]
+        parsedLog.User = matches[3]
+        parsedLog.Time = matches[4]
+        parsedLog.Method = matches[5]
+
+        // Parse route and params
+        uri := strings.Split(matches[6], "?")
+
+        parsedLog.Route = uri[0]
+
+        if len(uri) &gt; 1 </span><span class="cov8" title="1">{
+                parsedLog.Params = uri[1]
+        }</span>
+
+        // Parse response code
+        <span class="cov8" title="1">responseCode, err := strconv.ParseUint(matches[8], 10, 16)
+        if err != nil </span><span class="cov8" title="1">{
+                p.logger.Println("error parsing response code: ", err)
+        }</span> else<span class="cov8" title="1"> {
+                parsedLog.ResponseCode = uint16(responseCode)
+        }</span>
+
+        // Parse UTC timestamp
+        <span class="cov8" title="1">parsedTime, err := time.Parse(defaultLogTimeLayout, matches[4])
+        if err != nil </span><span class="cov8" title="1">{
+                p.logger.Println("error parsing time:", err)
+        }</span> else<span class="cov8" title="1"> {
+                parsedLog.TimestampUTC = parsedTime.UTC().Format(timestampUTCLayout)
+        }</span>
+
+        // Parse bytes sent
+        <span class="cov8" title="1">bytesSent, err := strconv.ParseUint(matches[9], 10, 64)
+        if err != nil </span><span class="cov8" title="1">{
+                // If there is an error parsing as int and the value is not "-", there is some issue with the format. If the value is "-", it is a valid value, therefore no error is logged and the default value of "-" is used.
+                if matches[9] != "-" </span><span class="cov8" title="1">{
+                        p.logger.Debugf("error parsing bytes sent: %v. proceeding with default value", err)
+                }</span>
+        } else<span class="cov8" title="1"> {
+                parsedLog.BytesSent = uint32(bytesSent)
+        }</span>
+
+        // Parse Referer if present
+        <span class="cov8" title="1">if len(matches) &gt; 9 &amp;&amp; matches[10] != "" </span><span class="cov8" title="1">{
+                parsedLog.Referer = matches[10]
+        }</span>
+
+        // Parse Agent if present
+        <span class="cov8" title="1">if len(matches) &gt; 10 &amp;&amp; matches[11] != "" </span><span class="cov8" title="1">{
+                parsedLog.Agent = matches[11]
+        }</span>
+
+        <span class="cov8" title="1">return &amp;parsedLog, nil</span>
+}
+
+// ParseBatch reads batches of raw logs from an input channel, parses each log in the batch, and sends successfully parsed logs from the batch to an output channel for further processing or storage. It is designed to run concurrently as part of a goroutine, and only valid logs are included in the output batch.
+func (p *parser) ParseBatch(id int, batchChan &lt;-chan []string, parsedLogChan chan&lt;- []Log, wg *sync.WaitGroup) <span class="cov8" title="1">{
+        defer wg.Done()
+        for batch := range batchChan </span><span class="cov8" title="1">{
+                p.logger.Debugf("routine %d beginning to parse a batch of %d logs", id, len(batch))
+
+                parsedLogs := make([]Log, 0, len(batch))
+
+                for _, logEntry := range batch </span><span class="cov8" title="1">{
+                        parsedLog, err := p.parseLog(logEntry)
+                        if err != nil </span><span class="cov8" title="1">{
+                                p.logger.Println("error parsing log: ", err)
+                                continue</span>
+                        }
+                        <span class="cov8" title="1">parsedLogs = append(parsedLogs, *parsedLog)</span>
+                }
+
+                <span class="cov8" title="1">p.logger.Debugf("routine %d successfully parsed a batch", id)
+
+                parsedLogChan &lt;- parsedLogs</span>
+        }
+}
+</pre>
+		
+		<pre class="file" id="file4" style="display: none">// Package reader provides functionality for reading from a log file and pushing raw logs to a batch channel to be processed.
+package reader
+
+import (
+        "bufio"
+        "errors"
+        "fmt"
+        "io/fs"
+        "os"
+
+        "go.vxn.dev/xilt/internal/config"
+        "go.vxn.dev/xilt/pkg/logger"
+)
+
+type reader struct {
+        logger logger.Logger
+        cfg    *config.Config
+}
+
+// NewReader returns a new instance of the Reader struct.
+func NewReader(l logger.Logger, c *config.Config) *reader <span class="cov8" title="1">{
+        return &amp;reader{
+                logger: l,
+                cfg:    c,
+        }
+}</span>
+
+// ReadAndBatch reads from the file configured in the Reader struct's config and pushes raw logs into a batch channel for further processing.
+func (r *reader) ReadAndBatch(batchChannel chan&lt;- []string) error <span class="cov8" title="1">{
+        file, err := os.Open(r.cfg.InputFilePath)
+        if err != nil </span><span class="cov8" title="1">{
+                switch </span>{
+                case errors.Is(err, fs.ErrNotExist):<span class="cov8" title="1">
+                        return fmt.Errorf("error: file '%s' does not exist", r.cfg.InputFilePath)</span>
+                case errors.Is(err, fs.ErrPermission):<span class="cov8" title="1">
+                        return fmt.Errorf("error: insufficient permissions to read file '%s'", r.cfg.InputFilePath)</span>
+                default:<span class="cov0" title="0">
+                        return fmt.Errorf("error opening file '%s': %v", r.cfg.InputFilePath, err)</span>
+                }
+        }
+
+        <span class="cov8" title="1">r.logger.Debug("log file opened...")
+
+        defer func() </span><span class="cov8" title="1">{
+                file.Close()
+                r.logger.Debug("log file closed...")
+        }</span>()
+
+        <span class="cov8" title="1">scanner := bufio.NewScanner(file)
+
+        batch := make([]string, 0, r.cfg.BatchSize)
+
+        r.logger.Println("beginning reading from log file and the parsing process...")
+
+        // Iterate over the lines in the log file and push them into the batch slice until the batch size or EOF is reached
+        for scanner.Scan() </span><span class="cov8" title="1">{
+                line := scanner.Text()
+                if len(line) &gt; 0 </span><span class="cov8" title="1">{
+                        batch = append(batch, line)
+                        if len(batch) == r.cfg.BatchSize </span><span class="cov8" title="1">{
+                                batchChannel &lt;- batch
+                                batch = make([]string, 0, r.cfg.BatchSize)
+                        }</span>
+                }
+        }
+
+        // Push the remaining logs if any
+        <span class="cov8" title="1">if len(batch) &gt; 0 </span><span class="cov8" title="1">{
+                batchChannel &lt;- batch
+        }</span>
+
+        <span class="cov8" title="1">if err := scanner.Err(); err != nil </span><span class="cov0" title="0">{
+                return fmt.Errorf("error reading file '%s': %v", r.cfg.InputFilePath, err)
+        }</span>
+        <span class="cov8" title="1">return nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file5" style="display: none">// Package logger provides a wrapper around the log library. It enables the usage of the Debug and Debugf methods which log only if the boolean provided to NewLogger is set to true.
+package logger
+
+import (
+        "log"
+)
+
+type Logger interface {
+        Println(v ...any)
+        Printf(format string, v ...any)
+        Debug(v ...any)
+        Debugf(format string, v ...any)
+}
+
+type logger struct {
+        verbose bool
+}
+
+// NewLogger returns a new instance of a logger.
+func NewLogger(v bool) *logger <span class="cov8" title="1">{
+        return &amp;logger{
+                verbose: v,
+        }
+}</span>
+
+// Println calls Output to print to the standard logger.
+// Arguments are handled in the manner of [fmt.Println].
+func (l *logger) Println(v ...any) <span class="cov8" title="1">{
+        log.Println(v...)
+}</span>
+
+// Println calls Output to print to the standard logger.
+// Arguments are handled in the manner of [fmt.Printf].
+func (l *logger) Printf(format string, v ...any) <span class="cov8" title="1">{
+        log.Printf(format, v...)
+}</span>
+
+// Debug calls Output to print to the standard logger if the verbose flag is enabled in the config.
+// Arguments are handled in the manner of [fmt.Println].
+func (l *logger) Debug(v ...any) <span class="cov8" title="1">{
+        if l.verbose </span><span class="cov8" title="1">{
+                log.Println(v...)
+        }</span>
+}
+
+// Debugf calls Output to print to the standard logger if the verbose flag is enabled in the config.
+// Arguments are handled in the manner of [fmt.Printf].
+func (l *logger) Debugf(format string, v ...any) <span class="cov8" title="1">{
+        if l.verbose </span><span class="cov8" title="1">{
+                log.Printf(format, v...)
+        }</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
